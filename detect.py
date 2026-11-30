@@ -1,12 +1,9 @@
-"""Поиск аномалий в журнале заявок на закупку.
-Запуск: python3 detect.py /путь/students.csv  -> anomalies.csv, candidates_debug.csv, stats.json
-"""
 import sys, json
 import pandas as pd, numpy as np
 
 SRC = sys.argv[1] if len(sys.argv) > 1 else '/mnt/user-data/uploads/students.csv'
-TZ = 'Etc/GMT-3'                                   # UTC+03:00
-CUT = pd.Timestamp('2026-07-01 00:00', tz=TZ)      # срез наблюдения
+TZ = 'Etc/GMT-3'                                   
+CUT = pd.Timestamp('2026-07-01 00:00', tz=TZ)      #
 SHORT = {'Регистрация заявки':'REG','Проверка заявки':'CHK','Согласование руководителем':'MGR','Доработка заявки':'REW',
          'Согласование бюджета':'BUD','Проверка договора':'LEG','Исполнение заявки':'EXE','Внеплановая проверка':'AUD','Завершение':'END'}
 
@@ -14,7 +11,7 @@ SHORT = {'Регистрация заявки':'REG','Проверка заяв�
 df = pd.read_csv(SRC, encoding='utf-8-sig')
 df['ts'] = pd.to_datetime(df.Timestamp, utc=True).dt.tz_convert(TZ)
 df['act'] = df.ActivityName.map(SHORT)
-df = df.sort_values(['ProcessInstanceId', 'EventIndex']).reset_index(drop=True)   # порядок по ЧИСЛОВОМУ EventIndex
+df = df.sort_values(['ProcessInstanceId', 'EventIndex']).reset_index(drop=True)  
 
 # ---------- рабочее время: пн-пт 09:00-18:00, без праздников и обеда ----------
 def work_hours(a, b):
@@ -34,8 +31,8 @@ T = c[['ProcessInstanceId','EventIndex','act','ts','RequestType','Amount']].rena
 T = T.join(k[['EventIndex','ts','UserId','Role','Result']].rename(columns={'EventIndex':'ki','ts':'closed'})).reset_index()
 T['open'] = T.closed.isna()
 end = T.closed.fillna(CUT)
-T['cal_h'] = (end - T.created).dt.total_seconds() / 3600                  # календарная длительность, ч
-T['work_h'] = [work_hours(a, b) for a, b in zip(T.created, end)]           # рабочая длительность, ч
+T['cal_h'] = (end - T.created).dt.total_seconds() / 3600                 
+T['work_h'] = [work_hours(a, b) for a, b in zip(T.created, end)]          
 T = T.sort_values(['ProcessInstanceId', 'ci']).reset_index(drop=True)
 done = T[~T.open]
 
@@ -53,7 +50,7 @@ P['route'] = [route(g) for _, g in df.groupby('ProcessInstanceId')]
 P['finished'] = df[df.EventType == 'process_completed'].groupby('ProcessInstanceId').size().reindex(P.index).fillna(0) > 0
 P['lead_cal_h'] = (P['last'] - P['start']).dt.total_seconds() / 3600
 
-# нормативные значения (медиана / P95 рабочих часов) по этапу и типу заявки
+# нормативные значения (медиана / P95 рабочих часов)
 ref = done.groupby(['act','RequestType']).work_h.agg(med='median', p95=lambda s: s.quantile(.95))
 def med(a, rt): return ref.loc[(a, rt), 'med']
 def p95(a, rt): return ref.loc[(a, rt), 'p95']
@@ -66,7 +63,7 @@ rows = []
 def add(pid, typ, expl): rows.append((pid, typ, expl))
 tasks_of = {p: g for p, g in T.groupby('ProcessInstanceId')}
 
-# ===== 1. Пропущен руководитель: BUD создан без успешного MGR =====
+#1. Пропущен руководитель
 for pid, g in tasks_of.items():
     a = list(g.act)
     if 'BUD' in a and not ((g.act == 'MGR') & (g.Result == 'accept') & (g.ci < g[g.act == 'BUD'].ci.iloc[0])).any():
@@ -77,7 +74,7 @@ for pid, g in tasks_of.items():
             f'задание «Согласование руководителем» отсутствует. Заявка {r.rt}, сумма {money(r.amt)}. Обязательная цепочка: проверка → руководитель → бюджет; '
             f'в остальных заявках типа {r.rt} руководитель присутствует всегда. Процесс завершён как fulfilled без решения руководителя.' + (f' Перед этим проверка специалиста висела {h(g.iloc[0].work_h)} раб. ч. (норма — доли часа): задержка и обход руководителя связаны.' if g.iloc[0].work_h > 20 else ''))
 
-# ===== 2. Исполнение раньше бюджета / юриста =====
+# 2. Исполнение раньше бюджета / юриста
 for pid, g in tasks_of.items():
     ex = g[g.act == 'EXE']; bu = g[g.act == 'BUD']
     if len(ex) and len(bu) and ex.ci.iloc[0] < bu.ci.iloc[0]:
@@ -90,12 +87,12 @@ for pid, g in tasks_of.items():
             f'(позже на {h((b.closed - e.closed).total_seconds()/3600)} ч).{extra} Закупка исполнена до финансовой проверки; по схеме порядок: руководитель → бюджет'
             f'{" → юрист" if r.rt=="contract" else ""} → исполнение. Заявка {r.rt}, сумма {money(r.amt)}.')
 
-# ===== 3. Повторная проверка без возврата =====
+# 3. Повторная проверка без возврата
 for pid, g in tasks_of.items():
     ch = g[g.act == 'CHK'].reset_index(drop=True)
     for i in range(len(ch) - 1):
         a, b = ch.loc[i], ch.loc[i + 1]
-        if g[(g.ci > a.ci) & (g.ci < b.ci)].empty:      # между двумя проверками нет ни возврата, ни доработки
+        if g[(g.ci > a.ci) & (g.ci < b.ci)].empty:   
             r = P.loc[pid]
             add(pid, 'Повторная проверка без возврата',
                 f'Подряд два задания «Проверка заявки» без возврата руководителем и без доработки: 1-е закрыто {ts(a.closed)} ({uid(a.UserId)}, accept), '
@@ -103,7 +100,7 @@ for pid, g in tasks_of.items():
                 f'возврата (return → доработка → проверка); здесь дополнительная проверка не объяснена бизнес-ситуацией. '
                 f'{"Проверяли разные специалисты." if a.UserId != b.UserId else "Проверял тот же специалист."} Заявка {r.rt}, сумма {money(r.amt)}.')
 
-# ===== 4. Внеплановая проверка аудитора =====
+#4. Внеплановая проверка аудитора 
 for pid, g in tasks_of.items():
     au = g[g.act == 'AUD']
     if len(au):
@@ -114,7 +111,7 @@ for pid, g in tasks_of.items():
             f'Длительности {h(a1.work_h)} и {h(a2.work_h)} раб. ч. Причина проверки в журнале не указана, сумма {money(r.amt)} ({r.rt}) не выделяется на фоне остальных; '
             f'такие проверки есть лишь в 8 заявках из 1000, обоснованность по данным установить нельзя — нужна ручная проверка.')
 
-# ===== 5. Роль requester в согласовании руководителем =====
+#5. Роль requester в согласовании руководителем
 for _, m in T[(T.act == 'MGR') & (T.Role == 'requester')].iterrows():
     r = P.loc[m.ProcessInstanceId]
     self_ = m.UserId == r.starter
@@ -123,7 +120,7 @@ for _, m in T[(T.act == 'MGR') & (T.Role == 'requester')].iterrows():
         f'решений руководителя принимает роль manager. {"Это тот же пользователь, что зарегистрировал заявку — самосогласование. " if self_ else ""}'
         f'Заявка {r.rt}, сумма {money(r.amt)}, маршрут {r.route}.')
 
-# ===== 6. Длинные циклы возвратов =====
+# 6. Длинные циклы возвратов
 rets = T[(T.act == 'MGR') & (T.Result == 'return')].groupby('ProcessInstanceId').size()
 for pid, n in rets[rets >= 3].items():
     r = P.loc[pid]
@@ -132,7 +129,7 @@ for pid, n in rets[rets >= 3].items():
         f'Итог: {r.route.split(">")[-1]}, общая длительность {h(r.lead_cal_h/24)} календ. суток; тип {r.rt}, сумма {money(r.amt)}. '
         f'Повторяющийся цикл «руководитель → доработка → проверка» без сходимости указывает на неясные требования или конфликт; случай для ручного разбора.')
 
-# ===== 7. Зависшие открытые задания =====
+#  7. Зависшие открытые задания 
 for _, o in T[T.open].iterrows():
     if o.work_h > 3 * p95(o.act, o.RequestType) and o.work_h > 40:
         r = P.loc[o.ProcessInstanceId]
@@ -141,7 +138,7 @@ for _, o in T[T.open].iterrows():
             f'({h(o.work_h)} раб. ч.) при типичных {h(med(o.act,o.RequestType))} раб. ч. (P95 = {h(p95(o.act,o.RequestType))}) для заявок {o.RequestType}. Заявка {r.rt} на {money(r.amt)} '
             f'так и не получила решения. Открытая заявка на срез сама по себе не аномалия, но здесь ожидание в сотни раз больше нормы — вероятно, заявка потеряна или заброшена.')
 
-# ===== 8. Мгновенное прохождение (<2 мин на задание) =====
+#  8. Мгновенное прохождение
 inst = done[done.cal_h * 3600 < 120]
 for pid, g in inst.groupby('ProcessInstanceId'):
     r = P.loc[pid]; allg = tasks_of[pid]
@@ -152,7 +149,7 @@ for pid, g in inst.groupby('ProcessInstanceId'):
         f'CHK 3 мин, MGR 14 мин, BUD 17 мин, EXE 43 мин, LEG 86 мин, медианы для {r.rt}: {h(med("CHK",r.rt))}/{h(med("MGR",r.rt))}/{h(med("BUD",r.rt))} раб. ч. '
         f'Весь процесс {r.route} прошёл за {h(r.lead_cal_h)} ч при медиане около {h(typ_med)} ч. Похоже на формальное «проштамповывание» или автоматическое закрытие без реальной проверки. Сумма {money(r.amt)}.')
 
-# ===== 9. Аномально долгая проверка (робастный z по log рабочих часов > 3.5) =====
+#  9. Аномально долгая проверка 
 lw = np.log(done.work_h.clip(lower=0.01))
 g_ = done.assign(lw=lw)
 mm = g_.groupby(['act','RequestType']).lw.transform('median')
@@ -166,7 +163,7 @@ for _, x in done[(done.z > 3.5) & (done.act != 'AUD')].iterrows():
         f'Длительность — ровно {h(x.work_h)} раб. ч. (круглое значение), что нетипично для естественной вариации. '
         f'Заявка {r.rt}, сумма {money(r.amt)}. Простой на первом этапе не объяснён.' + (' После этой задержки заявка ушла в бюджет в обход руководителя.' if 'MGR' not in r.route else ''))
 
-# ===== 10. Затянутые задания других этапов (самое длинное по этапу и типу + круглая длительность) =====
+#  10. Затянутые задания других этапов 
 for _, x in done[(done.act.isin(['LEG','EXE'])) & ((done.cal_h * 3600) % 1800 == 0)].iterrows():
     grp = done[(done.act == x.act) & (done.RequestType == x.RequestType)]
     if x.work_h > 2.5 * med(x.act, x.RequestType) and (grp.work_h > x.work_h).sum() == 0:
@@ -176,7 +173,7 @@ for _, x in done[(done.act.isin(['LEG','EXE'])) & ((done.cal_h * 3600) % 1800 ==
             f'это самое длинное задание этапа среди {len(grp)} заявок типа {x.RequestType} (медиана {h(med(x.act,x.RequestType))}, P95 {h(p95(x.act,x.RequestType))} раб. ч.), '
             f'при этом длительность в точности целое число часов до секунды (у естественных заданий такого почти не бывает). Низкая уверенность: значение формально в пределах правдоподобного хвоста — нужна ручная проверка. Сумма {money(r.amt)}.')
 
-# ===== 11. События после среза =====
+#  11. События после среза 
 after = df[df.ts >= CUT]
 for pid, g in after.groupby('ProcessInstanceId'):
     r = P.loc[pid]
